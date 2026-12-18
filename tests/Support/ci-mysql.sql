@@ -1,0 +1,14 @@
+CREATE DATABASE infrastructure_events_ci;
+CREATE DATABASE infrastructure;
+CREATE DATABASE infrastructure_reference_ci;
+CREATE TABLE infrastructure_reference_ci.reference_records (id BIGINT PRIMARY KEY, label VARCHAR(100) NOT NULL);
+INSERT INTO infrastructure_reference_ci.reference_records VALUES (1, 'reference');
+CREATE USER 'ci_reference'@'%' IDENTIFIED BY 'ci_reference_password';
+GRANT SELECT ON infrastructure_reference_ci.* TO 'ci_reference'@'%';
+CREATE DATABASE infrastructure_second_ci;
+CREATE USER 'ci_first_app'@'%' IDENTIFIED BY 'ci_app_password';
+CREATE USER 'ci_second_app'@'%' IDENTIFIED BY 'ci_app_password';
+GRANT ALL ON infrastructure_events_ci.* TO 'ci_first_app'@'%';
+GRANT SELECT ON infrastructure_second_ci.* TO 'ci_first_app'@'%';
+GRANT ALL ON infrastructure_second_ci.* TO 'ci_second_app'@'%';
+GRANT SELECT ON infrastructure_events_ci.* TO 'ci_second_app'@'%';

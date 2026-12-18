@@ -1,0 +1,109 @@
+name: Package tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  php-tests:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      INFRASTRUCTURE_REDIS_TEST: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, dom, fileinfo, sqlite3, pdo_sqlite, gd, redis
+          coverage: none
+          tools: composer:v2
+      - name: Validate package metadata
+        run: composer validate --strict
+      - name: Resolve dependencies for PHP 8.2
+        if: matrix.php == '8.2'
+        run: composer update --prefer-dist --no-progress --no-interaction
+      - name: Install locked dependencies
+        if: matrix.php == '8.3'
+        run: composer install --prefer-dist --no-progress --no-interaction
+      - name: PHP syntax
+        run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+      - name: PHPUnit
+        run: composer test
+      - name: Security audit and standalone checks
+        if: matrix.php == '8.3'
+        run: |
+          composer audit --locked
+          bash tools/release-checks.sh
+      - name: Pint
+        if: matrix.php == '8.3'
+        run: composer lint
+      - name: Larastan
+        if: matrix.php == '8.3'
+        run: composer analyse
+
+  real-databases:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [mysql, pgsql]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      mysql:
+        image: ${{ matrix.driver == 'mysql' && 'mysql:8.4' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping" --health-interval 5s --health-timeout 5s --health-retries 15
+      postgres:
+        image: ${{ matrix.driver == 'pgsql' && 'postgres:16' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      INFRASTRUCTURE_REDIS_TEST: '1'
+      INFRASTRUCTURE_TEST_REAL_DB: '1'
+      TEST_DB_DRIVER: ${{ matrix.driver }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, dom, fileinfo, sqlite3, pdo_sqlite, pdo_mysql, pdo_pgsql, gd, redis
+          tools: composer:v2
+          coverage: none
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+      - name: Provision the MySQL fixtures
+        if: matrix.driver == 'mysql'
+        run: |
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot < tests/Support/ci-mysql.sql
+      - name: Provision the PostgreSQL fixtures
+        if: matrix.driver == 'pgsql'
+        run: |
+          docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U postgres < tests/Support/ci-pgsql.sql
+      - name: Laravel and PHPUnit integration
+        run: composer test:production
